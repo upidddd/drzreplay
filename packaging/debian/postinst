@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q /usr/share/applications || true
+    fi
+    # 2.0 and older had a passwordless sudo rule for the updater
+    rm -f /etc/sudoers.d/drzreplay
+    rmdir /usr/lib/drzreplay/drzreplay /usr/lib/drzreplay 2>/dev/null || true
+    # a running recorder restarts itself on upgrade
+    if [ -n "$2" ]; then
+        pkill -USR2 -f "^(/usr/bin/)?drzreplay daemon" >/dev/null 2>&1 || true
+    fi
+fi
+exit 0
