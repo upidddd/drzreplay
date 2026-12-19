@@ -3,6 +3,8 @@
 set -e
 REPO="@REPO@"
 
+command -v apt-get >/dev/null 2>&1 || { echo "This installer needs apt (Debian, Ubuntu, Mint)." >&2; exit 1; }
+
 DEB=""
 case "$0" in
     *install.sh) DEB="$(ls -1 "$(dirname "$0")"/drzreplay_*.deb 2>/dev/null | sort -V | tail -1)" ;;
