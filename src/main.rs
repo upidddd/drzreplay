@@ -20,14 +20,14 @@ const USAGE: &str = "DrzReplay, instant replay for Linux.
 
 usage: drzreplay [command]
 
-  (no command)   open Settings
-  daemon         run the background recorder (tray + hotkey)
-  start          start the recorder in the background if it is not running
-  stop           stop the recorder
-  restart        restart the recorder
-  save [--seconds N]  save a replay now (optionally only the last N seconds)
-  record [start|stop] start / stop recording a full video (no argument: toggle)
-  status         show what the recorder is doing
+  (no command)         open Settings
+  daemon               run the background recorder (tray + hotkey)
+  start                start the recorder in the background if it is not running
+  stop                 stop the recorder
+  restart              restart the recorder
+  save [--seconds N]   save a replay now (optionally only the last N seconds)
+  record [start|stop]  start / stop recording a full video (no argument: toggle)
+  status               show what the recorder is doing
   --version";
 
 fn display_name(d: &str) -> String {
