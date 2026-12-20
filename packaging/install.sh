@@ -10,6 +10,7 @@ case "$0" in
     *install.sh) DEB="$(ls -1 "$(dirname "$0")"/drzreplay_*.deb 2>/dev/null | sort -V | tail -1)" ;;
 esac
 if [ -z "$DEB" ]; then
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { echo "Needs curl or wget: sudo apt install curl" >&2; exit 1; }
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
     DEB="$TMP/drzreplay_all.deb"
@@ -30,6 +31,7 @@ if dpkg -s drzreplay >/dev/null 2>&1; then
 fi
 SUDO=sudo
 [ "$(id -u)" -eq 0 ] && SUDO=
+[ -z "$SUDO" ] || command -v sudo >/dev/null 2>&1 || { echo "sudo is not installed: run this as root." >&2; exit 1; }
 echo "Installing (asks for your password)…"
 $SUDO apt-get install -y "$DEB" </dev/null    # keep apt off the piped script; sudo asks on the terminal itself
 echo
