@@ -267,6 +267,16 @@ fn lock_file(name: &str) -> Option<fs::File> {
 }
 
 pub fn main(args: &[String]) -> i32 {
+    let mut seconds = None;
+    if let Some(i) = args.iter().position(|a| a == "--seconds") {
+        match args.get(i + 1).and_then(|n| n.parse::<f64>().ok()).filter(|n| *n > 0.0) {
+            Some(n) => seconds = Some(n),
+            None => {
+                eprintln!("usage: drzreplay save [--seconds N], N is a number above 0");
+                return 2;
+            }
+        }
+    }
     let pressed = C::now();
     let cfg = Config::load();
     let notify = |body: &str, icon: Option<&str>, urgency: &str| sys::notify(&cfg, body, icon, urgency, None, &[], false);
@@ -298,10 +308,8 @@ pub fn main(args: &[String]) -> i32 {
         return 1;
     }
     let mut want = cfg.f("seconds");
-    if let Some(i) = args.iter().position(|a| a == "--seconds") {
-        if let Some(n) = args.get(i + 1).and_then(|n| n.parse::<f64>().ok()) {
-            want = want.min(n);
-        }
+    if let Some(n) = seconds {
+        want = want.min(n);
     } else if let Some(since) = since_last_save(&cfg, pressed) {
         want = want.min(since);
     }
