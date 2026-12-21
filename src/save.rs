@@ -268,14 +268,20 @@ fn lock_file(name: &str) -> Option<fs::File> {
 
 pub fn main(args: &[String]) -> i32 {
     let mut seconds = None;
-    if let Some(i) = args.iter().position(|a| a == "--seconds") {
-        match args.get(i + 1).and_then(|n| n.parse::<f64>().ok()).filter(|n| *n > 0.0) {
-            Some(n) => seconds = Some(n),
-            None => {
-                eprintln!("usage: drzreplay save [--seconds N], N is a number above 0");
-                return 2;
+    let bad = match args {
+        [] => false,
+        [flag, n] if flag == "--seconds" => match n.parse::<f64>().ok().filter(|n| *n > 0.0) {
+            Some(n) => {
+                seconds = Some(n);
+                false
             }
-        }
+            None => true,
+        },
+        _ => true,
+    };
+    if bad {
+        eprintln!("usage: drzreplay save [--seconds N], N is a number above 0");
+        return 2;
     }
     let pressed = C::now();
     let cfg = Config::load();
