@@ -102,6 +102,10 @@ fn cmd_restart(args: &[String]) -> i32 {
 }
 
 fn cmd_record(args: &[String]) -> i32 {
+    if let Some(a) = args.first().filter(|a| *a != "start" && *a != "stop") {
+        eprintln!("drzreplay: record: unknown argument: {a}\n\n{USAGE}");
+        return 2;
+    }
     let mut pid = C::daemon_pid();
     let word = args.first().map(String::as_str).unwrap_or("start");
     if pid.is_none() && word != "stop" {
