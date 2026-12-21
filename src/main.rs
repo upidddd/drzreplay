@@ -87,12 +87,13 @@ fn cmd_stop() -> i32 {
     unsafe { libc::kill(pid, libc::SIGTERM) };
     for _ in 0..60 {
         if C::daemon_pid().is_none() {
-            break;
+            println!("stopped");
+            return 0;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("stopped");
-    0
+    eprintln!("{} did not stop (pid {pid})", C::APP_NAME);
+    1
 }
 
 fn cmd_restart(args: &[String]) -> i32 {
@@ -199,7 +200,7 @@ fn main() {
             0
         }
         _ => {
-            println!("{USAGE}");
+            eprintln!("drzreplay: unknown command: {cmd}\n\n{USAGE}");
             2
         }
     };
