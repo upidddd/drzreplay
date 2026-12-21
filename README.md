@@ -51,6 +51,16 @@ what it does
     tray (turn it off in settings)
 
 
+from the command line
+
+    drzreplay save [--seconds N]    save a replay now
+    drzreplay record [start|stop]   record a full video, no argument: toggle
+    drzreplay start | stop | restart
+    drzreplay status
+
+Handy for a macro key or a script; drzreplay --help lists them all.
+
+
 how it works
 
     drzreplay daemon      runs ffmpeg (on Wayland GStreamer and the
