@@ -285,7 +285,12 @@ pub fn main(args: &[String]) -> i32 {
     }
     let pressed = C::now();
     let cfg = Config::load();
-    let notify = |body: &str, icon: Option<&str>, urgency: &str| sys::notify(&cfg, body, icon, urgency, None, &[], false);
+    let notify = |body: &str, icon: Option<&str>, urgency: &str| {
+        if icon == Some("dialog-error") {
+            eprintln!("drzreplay: {body}"); // from a terminal or a script there may be nobody to see the popup
+        }
+        sys::notify(&cfg, body, icon, urgency, None, &[], false)
+    };
     let lock = lock_file("save.lock");
     if let Some(l) = &lock {
         let fd = l.as_raw_fd();
