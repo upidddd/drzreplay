@@ -186,6 +186,10 @@ fn main() {
         "save" => save::main(rest),
         #[cfg(feature = "ui")]
         "settings" => ui::main(),
+        "stop" | "status" if !rest.is_empty() => {
+            eprintln!("drzreplay: {cmd}: unknown argument: {}\n\n{USAGE}", rest[0]);
+            2
+        }
         "start" => cmd_start(rest),
         "stop" => cmd_stop(),
         "restart" => cmd_restart(rest),
