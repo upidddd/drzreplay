@@ -182,6 +182,11 @@ fn main() {
             println!("{} {}", C::APP_NAME, C::VERSION);
             0
         }
+        "daemon" | "start" | "restart" if rest.iter().any(|a| a != "--no-tray" && a != "--paused") => {
+            let a = rest.iter().find(|a| *a != "--no-tray" && *a != "--paused").unwrap();
+            eprintln!("drzreplay: {cmd}: unknown argument: {a}\n\n{USAGE}");
+            2
+        }
         "daemon" => daemon::main(rest),
         "save" => save::main(rest),
         #[cfg(feature = "ui")]
