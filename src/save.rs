@@ -315,7 +315,7 @@ pub fn main(args: &[String]) -> i32 {
     }
     if segs.is_empty() {
         let paused = C::daemon_pid().is_some() && status.get("state").and_then(|v| v.as_str()) == Some("paused");
-        notify(if paused { "Recording is paused." } else { "Recording is off." }, Some("dialog-error"), "critical");
+        notify(if paused { "Recording is paused." } else { "Recording is off. Run: drzreplay start" }, Some("dialog-error"), "critical");
         return 1;
     }
     let mut want = cfg.f("seconds");
