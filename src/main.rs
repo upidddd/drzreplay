@@ -102,7 +102,7 @@ fn cmd_restart(args: &[String]) -> i32 {
 }
 
 fn cmd_record(args: &[String]) -> i32 {
-    if let Some(a) = args.first().filter(|a| *a != "start" && *a != "stop") {
+    if let Some(a) = args.first().filter(|a| *a != "start" && *a != "stop").or(args.get(1)) {
         eprintln!("drzreplay: record: unknown argument: {a}\n\n{USAGE}");
         return 2;
     }
