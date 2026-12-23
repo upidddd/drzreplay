@@ -204,14 +204,6 @@ fn main() {
             cmd_status()
         }
         "record" => cmd_record(rest),
-        "debug-ts" => {
-            for f in rest {
-                let t = std::time::Instant::now();
-                let a = ts::analyze_file(std::path::Path::new(f));
-                println!("{f}: {:?} in {:?}", a.as_ref().map(|a| (a.duration, a.size, a.keys.len())), t.elapsed());
-            }
-            0
-        }
         _ => {
             eprintln!("drzreplay: unknown command: {cmd}\n\n{USAGE}");
             2
