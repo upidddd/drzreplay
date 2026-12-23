@@ -270,7 +270,7 @@ pub fn main(args: &[String]) -> i32 {
     let mut seconds = None;
     let bad = match args {
         [] => false,
-        [flag, n] if flag == "--seconds" => match n.parse::<f64>().ok().filter(|n| *n > 0.0) {
+        [flag, n] if flag == "--seconds" => match n.parse::<f64>().ok().filter(|n| *n > 0.0 && n.is_finite()) {
             Some(n) => {
                 seconds = Some(n);
                 false
