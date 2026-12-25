@@ -97,7 +97,9 @@ fn cmd_stop() -> i32 {
 }
 
 fn cmd_restart(args: &[String]) -> i32 {
-    cmd_stop();
+    if cmd_stop() != 0 {
+        return 1;
+    }
     cmd_start(args)
 }
 
