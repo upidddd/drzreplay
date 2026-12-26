@@ -136,8 +136,11 @@ pub fn cleanup(cfg: &Config, keep: &Path) -> usize {
 }
 
 pub fn export_size(cfg: &Config, native: (u32, u32)) -> (u32, u32) {
+    fit_height(cfg.i("export_height"), native)
+}
+
+pub fn fit_height(eh: i64, native: (u32, u32)) -> (u32, u32) {
     let (nw, nh) = native;
-    let eh = cfg.i("export_height");
     if eh > 0 && (eh as u32) < nh {
         let w = (nw as f64 * eh as f64 / nh as f64 / 2.0).round() as u32 * 2;
         (w, eh as u32)
@@ -219,14 +222,16 @@ fn build_cmd(
     cmd
 }
 
-fn copy_cmd(listfile: &Path, length: f64, out: &Path) -> Vec<String> {
+fn copy_cmd(listfile: &Path, length: f64, fps: i64, out: &Path) -> Vec<String> {
     let mut cmd: Vec<String> =
         ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"].map(s).to_vec();
     cmd.push(listfile.to_string_lossy().into_owned());
     cmd.extend(["-map", "0:v", "-map", "0:a?", "-c", "copy", "-t"].map(s));
     cmd.push(format!("{length:.3}"));
     if out.extension().is_some_and(|e| e == "mp4") {
-        cmd.extend(["-movflags", "+faststart"].map(s));
+        // room for the index up front, faststart would write the whole file twice
+        let index = (length + 5.0) * (fps as f64 * 32.0 + 47.0 * 32.0) + 65536.0;
+        cmd.extend([s("-moov_size"), (index as u64).to_string()]);
     }
     cmd.push(out.to_string_lossy().into_owned());
     cmd
@@ -307,9 +312,8 @@ pub fn main(args: &[String]) -> i32 {
         notify("Replays are off. Turn them on in the window or the tray.", Some("dialog-error"), "critical");
         return 1;
     }
-    let size_of = |segs: &[PathBuf]| segs.iter().map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum::<u64>();
     let mut segs = seg_files();
-    if !segs.is_empty() && size_of(&segs) < 200_000 {
+    if segs.len() == 1 && fs::metadata(&segs[0]).map(|m| m.len()).unwrap_or(0) < 200_000 {
         std::thread::sleep(Duration::from_millis(1500));
         segs = seg_files();
     }
@@ -362,6 +366,8 @@ pub fn main(args: &[String]) -> i32 {
         }
     }
     picked.reverse();
+    // the chunks are safe now, the rest can wait for the game
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
     let Some(native) = native.filter(|_| !picked.is_empty()) else {
         notify("Nothing recorded yet.", Some("dialog-error"), "normal");
         return 1;
@@ -394,7 +400,11 @@ pub fn main(args: &[String]) -> i32 {
     let prev_mark = C::read_json(&C::last_save());
     let session = status.get("started").cloned().unwrap_or(serde_json::Value::Null);
     let _ = C::write_json(&C::last_save(), &json!({"end": pressed, "session": session}));
-    let nid = sys::notify(&cfg, "Saving…", None, "normal", None, &[], false).and_then(|v| v.into_iter().next());
+    // without a notification daemon this hangs for seconds
+    let saving = {
+        let cfg = cfg.clone();
+        std::thread::spawn(move || sys::notify(&cfg, "Saving…", None, "normal", None, &[], false).and_then(|v| v.into_iter().next()))
+    };
 
     let outdir = cfg.output_dir();
     let _ = fs::create_dir_all(&outdir);
@@ -406,7 +416,7 @@ pub fn main(args: &[String]) -> i32 {
     let info = sys::detect_encoders(false);
     let mut attempts: Vec<(Vec<String>, bool)> = vec![];
     if export_size(&cfg, native) == native {
-        attempts.push((copy_cmd(&copylist, copy_len, &tmp), false));
+        attempts.push((copy_cmd(&copylist, copy_len, cfg.i("fps"), &tmp), false));
     }
     for e in sys::encoder_order(&cfg, &info) {
         if e == "nvenc" {
@@ -417,7 +427,7 @@ pub fn main(args: &[String]) -> i32 {
     let mut err = s("unknown error");
     let mut done = false;
     for (cmd, low) in attempts {
-        let c = ffmpeg_cmd(cmd, if low { Some(15) } else { None });
+        let c = ffmpeg_cmd(cmd, Some(if low { 15 } else { 10 }));
         match sys::run_cmd(c, Duration::from_secs(3600)) {
             Some(r) if r.ok() && fs::metadata(&tmp).map(|m| m.len() > 1000).unwrap_or(false) => {
                 done = true;
@@ -427,6 +437,7 @@ pub fn main(args: &[String]) -> i32 {
             None => err = s("ffmpeg didn't finish"),
         }
     }
+    let nid = saving.join().ok().flatten();
     if !done {
         let _ = fs::remove_dir_all(&snap);
         let _ = fs::remove_file(&tmp);

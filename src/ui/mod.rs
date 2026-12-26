@@ -18,9 +18,11 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-const FPS: &[(i64, &str)] = &[(24, "24"), (30, "30"), (60, "60")];
+const FPS: &[(i64, &str)] = &[(15, "15"), (20, "20"), (24, "24"), (30, "30"), (60, "60")];
 const QUALITY: &[(&str, &str)] = &[("low", "low"), ("balanced", "medium"), ("high", "high"), ("ultra", "max")];
 const RESOLUTION: &[(i64, &str)] = &[(0, "original"), (1080, "1080p"), (720, "720p")];
+const REC_HEIGHT: &[(i64, &str)] = &[(0, "original"), (1080, "1080p"), (720, "720p"), (540, "540p")];
+const THREADS: &[(i64, &str)] = &[(1, "1"), (2, "2"), (4, "4")];
 const FORMAT: &[(&str, &str)] = &[("mp4", "mp4"), ("mkv", "mkv")];
 
 const CSS: &str = "
@@ -523,6 +525,16 @@ impl Win {
         }
     }
 
+    fn weak_laptop(self: &Rc<Self>) {
+        for (k, v) in [("rec_height", json!(720)), ("fps", json!(24)), ("rec_quality", json!("low")), ("seconds", json!(30)), ("encoder", json!("auto")), ("export_height", json!(0))] {
+            self.cfg.borrow_mut().set(k, v);
+            self.dirty.borrow_mut().insert(k.to_string());
+        }
+        self.flush();
+        self.reload_external();
+        self.toast("done, made for a weak laptop");
+    }
+
     fn reload_external(self: &Rc<Self>) {
         *self.cfg.borrow_mut() = Config::load();
         self.busy.set(true);
@@ -690,11 +702,25 @@ impl Win {
                 g.add(&self.combo("screen", "monitor", screens, None));
             }
         }
+        let row = Row::new("weak laptop", Some("720p, 24 fps, low quality, last 30 s"));
+        let b = button("apply", None);
+        let w = Rc::downgrade(self);
+        b.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.weak_laptop();
+            }
+        });
+        row.add_suffix(&b);
+        g.add(&row.root);
+        g.add(&self.combo("size", "rec_height", REC_HEIGHT.iter().map(|(v, l)| (json!(v), l.to_string())).collect(), Some("smaller is lighter and takes less memory")));
         g.add(&self.combo("frame rate", "fps", FPS.iter().map(|(v, l)| (json!(v), l.to_string())).collect(), None));
         g.add(&self.combo("quality", "rec_quality", QUALITY.iter().map(|(v, l)| (json!(v), l.to_string())).collect(), None));
         let mut encs: Vec<(Value, String)> = vec![(json!("auto"), "auto".into())];
         encs.extend(self.enc_info.available.iter().map(|e| (json!(e), sys::encoder_label(e))));
         g.add(&self.combo("encoder", "encoder", encs, None));
+        if !sys::is_wayland() {
+            g.add(&self.combo("cpu threads", "cpu_threads", THREADS.iter().map(|(v, l)| (json!(v), l.to_string())).collect(), Some("only for the cpu encoder")));
+        }
         g.add(&self.switch("cursor", "draw_mouse", None));
         col.append(&g.root);
 
@@ -713,6 +739,7 @@ impl Win {
         g.add(&mic_row);
         let mic_vol = self.scale("volume", "mic_volume", 0.0, 200.0);
         g.add(&mic_vol);
+        g.add(&self.switch("clear voice", "clear_voice", Some("evens out the mic and lowers the rest while you talk")));
         col.append(&g.root);
         (sw, (rec_row, rec_mark, rec_switch, buf_row, buf_bar, save_btn, save_hint, rec_btn, rec_hint, [out_row, out_vol], [mic_row, mic_vol]))
     }

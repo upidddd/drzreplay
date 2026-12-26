@@ -134,12 +134,15 @@ fn defaults() -> Vec<(&'static str, Value)> {
         ("draw_mouse", json!(true)),
         ("encoder", json!("auto")), // auto | nvenc | vaapi | x264
         ("rec_quality", json!("balanced")),
+        ("rec_height", json!(0)), // 0 = native
+        ("cpu_threads", json!(2)),
         ("system_audio", json!(true)),
         ("system_device", json!("@DEFAULT_MONITOR@")),
         ("system_volume", json!(100)),
         ("mic", json!(false)),
         ("mic_device", json!("@DEFAULT_SOURCE@")),
         ("mic_volume", json!(100)),
+        ("clear_voice", json!(true)),
         ("output_dir", json!("")),
         ("file_prefix", json!("DrzReplay")),
         ("container", json!("mp4")),
@@ -159,8 +162,8 @@ fn defaults() -> Vec<(&'static str, Value)> {
 
 // these need an ffmpeg restart
 pub const RECORDER_KEYS: &[&str] = &[
-    "seconds", "fps", "monitor", "draw_mouse", "encoder", "rec_quality", "system_audio", "system_device",
-    "system_volume", "mic", "mic_device", "mic_volume",
+    "seconds", "fps", "monitor", "draw_mouse", "encoder", "rec_quality", "rec_height", "cpu_threads", "system_audio",
+    "system_device", "system_volume", "mic", "mic_device", "mic_volume", "clear_voice",
 ];
 
 impl Config {
