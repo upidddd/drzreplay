@@ -28,7 +28,7 @@ usage: drzreplay [command]
   save [--seconds N]   save a replay now (optionally only the last N seconds)
   record [start|stop]  start / stop recording a full video (no argument: toggle)
   status               show what the recorder is doing
-  --version";
+  -v, --version        show the version";
 
 fn display_name(d: &str) -> String {
     match d.rfind(':') {
