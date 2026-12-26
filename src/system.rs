@@ -144,6 +144,7 @@ fn try_ffmpeg(args: &[&str]) -> bool {
 pub struct Encoders {
     pub available: Vec<String>,
     pub vaapi_device: Option<String>,
+    pub vaapi_rgb: bool,
 }
 
 impl Encoders {
@@ -153,11 +154,15 @@ impl Encoders {
         if available.is_empty() {
             return None;
         }
-        Some(Encoders { available, vaapi_device: v.get("vaapi_device").and_then(|d| d.as_str()).map(String::from) })
+        Some(Encoders { available, vaapi_device: v.get("vaapi_device").and_then(|d| d.as_str()).map(String::from), vaapi_rgb: v.get("vaapi_rgb")?.as_bool()? })
     }
     fn to_json(&self) -> Value {
-        json!({"available": self.available, "vaapi_device": self.vaapi_device, "time": C::now()})
+        json!({"available": self.available, "vaapi_device": self.vaapi_device, "vaapi_rgb": self.vaapi_rgb, "time": C::now()})
     }
+}
+
+pub fn vaapi_scale(w: i64, h: i64) -> String {
+    format!("scale_vaapi=w={w}:h={h}:format=nv12:out_color_matrix=bt709:out_range=tv")
 }
 
 pub fn detect_encoders(force: bool) -> Encoders {
@@ -179,11 +184,14 @@ pub fn detect_encoders(force: bool) -> Encoders {
     devs.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("renderD")));
     devs.sort();
     let mut vdev = None;
+    let mut vaapi_rgb = false;
     for dev in devs {
         let d = dev.to_string_lossy().into_owned();
         let a = [&["-vaapi_device", d.as_str()][..], &src[..], &["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi"]]
             .concat();
         if try_ffmpeg(&a) {
+            let rgb = format!("format=bgr0,hwupload,{}", vaapi_scale(640, 360));
+            vaapi_rgb = try_ffmpeg(&[&["-vaapi_device", d.as_str()][..], &src[..], &["-vf", &rgb, "-c:v", "h264_vaapi"]].concat());
             vdev = Some(d);
             break;
         }
@@ -195,7 +203,7 @@ pub fn detect_encoders(force: bool) -> Encoders {
         avail.push("vaapi".to_string());
     }
     avail.push("x264".to_string());
-    let res = Encoders { available: avail, vaapi_device: vdev };
+    let res = Encoders { available: avail, vaapi_device: vdev, vaapi_rgb };
     let _ = C::write_json(&C::encoders_cache(), &res.to_json());
     res
 }
@@ -292,6 +300,11 @@ pub fn pulse_defaults() -> (Option<String>, Option<String>) {
         }
     }
     (sink, source)
+}
+
+pub fn pulse_sources() -> Vec<String> {
+    let Some(o) = run(&["pactl", "list", "short", "sources"], Duration::from_secs(10)) else { return vec![] };
+    o.stdout.lines().filter_map(|l| l.split('\t').nth(1).map(String::from)).collect()
 }
 
 pub fn pulse_streams(pids: &[u32]) -> Vec<(i64, String, String)> {

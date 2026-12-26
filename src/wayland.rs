@@ -211,21 +211,30 @@ fn gst_element(enc: &str) -> &'static str {
     }
 }
 
-pub fn gst_cmd(cfg: &Config, enc: &str, node: u32, fd: i32) -> Vec<String> {
+pub fn gst_cmd(cfg: &Config, enc: &str, node: u32, size: (i32, i32), fd: i32) -> Vec<String> {
     let fps = cfg.i("fps");
     let q = C::rec_quality(&cfg.s("rec_quality"));
+    let native = (size.0.max(0) as u32, size.1.max(0) as u32);
+    let small = crate::save::fit_height(cfg.i("rec_height"), native);
+    let scale = if small == native { String::new() } else { format!("videoscale ! video/x-raw,width={},height={},pixel-aspect-ratio=1/1 ! ", small.0, small.1) };
     // the compositor only sends frames when something changes, videorate makes it a steady rate
     let v = format!(
-        "pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 ! queue max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate={fps}/1 ! {} ! h264parse config-interval=-1 ! queue max-size-time=3000000000 ! mux.",
+        "pipewiresrc fd={fd} path={node} do-timestamp=true keepalive-time=1000 ! queue max-size-buffers=3 leaky=downstream ! videorate ! video/x-raw,framerate={fps}/1 ! {scale}{} ! h264parse config-interval=-1 ! queue max-size-time=3000000000 ! mux.",
         gst_encoder(enc, fps, q)
     );
     let audio = crate::daemon::audio_sources(cfg);
     let mut a = String::new();
     if !audio.is_empty() {
-        a.push_str(" audiomixer name=am ! audioconvert ! avenc_aac bitrate=160000 ! aacparse ! queue ! mux.");
+        a.push_str(" audiomixer name=am ! audio/x-raw,format=F32LE,rate=48000,channels=2 ! rglimiter ! audioconvert ! avenc_aac bitrate=160000 ! aacparse ! queue ! mux.");
+        let clear = cfg.b("clear_voice") && cfg.b("mic");
         for (name, dev, vol) in &audio {
+            let fx = match *name {
+                "mic" if clear => " ! audiocheblimit mode=high-pass cutoff=90 ! audiodynamic characteristics=soft-knee mode=compressor threshold=0.1 ratio=0.3 ! volume volume=2.5",
+                "system" if clear => " ! volume volume=0.6",
+                _ => "",
+            };
             a.push_str(&format!(
-                " pulsesrc device={dev} do-timestamp=true provide-clock=false client-name=drzreplay stream-properties=props,media.name={name} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! volume volume={:.2} ! queue ! am.",
+                " pulsesrc device={dev} do-timestamp=true provide-clock=false client-name=drzreplay stream-properties=props,media.name={name} ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=48000,channels=2 ! volume volume={:.2}{fx} ! queue ! am.",
                 *vol as f64 / 100.0
             ));
         }

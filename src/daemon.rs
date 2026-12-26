@@ -64,8 +64,10 @@ pub struct Daemon {
     cast: Option<WL::ScreenCast>,
     shortcuts: Option<WL::Shortcuts>,
     info: Option<Encoders>,
-    defaults: (Option<String>, Option<String>),
+    audio_retry: bool,
+    sound_off_at: Instant,
     sub_proc: Option<Child>,
+    sub_at: Instant,
     last_press: std::collections::HashMap<String, Instant>,
     quit: bool,
 }
@@ -152,6 +154,64 @@ pub fn audio_sources(cfg: &Config) -> Vec<(&'static str, String, i64)> {
     audio
 }
 
+// which source each stream should be on right now; no entry when there is no such device
+fn wanted_sources(cfg: &Config, sources: &[String], sink: &str, source: &str) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    for (name, dev, _) in audio_sources(cfg) {
+        let target = if sources.contains(&dev) {
+            Some(dev)
+        } else if name == "system" {
+            Some(format!("{sink}.monitor")).filter(|m| sources.contains(m)).or_else(|| sources.iter().find(|s| s.ends_with(".monitor")).cloned())
+        } else {
+            // with no mic plugged in the default source is a monitor, don't record the desktop twice
+            let real = |s: &&String| !s.ends_with(".monitor");
+            sources.iter().filter(real).find(|s| *s == source).or_else(|| sources.iter().find(real)).cloned()
+        };
+        out.extend(target.map(|t| (name, t)));
+    }
+    out
+}
+
+fn audio_graph(audio: &[(&'static str, String, i64)], clear: bool) -> Vec<String> {
+    let mut fc = vec![];
+    let voice = clear && audio.iter().any(|a| a.0 == "mic");
+    let mut labels = String::new();
+    for (i, (name, _, vol)) in audio.iter().enumerate() {
+        // async fills the gap when a device goes away and comes back
+        let mut f = format!("[{}:a]aresample=48000:async=1000,volume={:.2}", i + 1, *vol as f64 / 100.0);
+        if voice && *name == "mic" {
+            f.push_str(",aformat=channel_layouts=mono,highpass=f=90,dynaudnorm=f=100:g=3:p=0.8:m=15:t=0.01,volume=3dB");
+        }
+        f.push_str(&format!(",aformat=channel_layouts=stereo[{name}]"));
+        fc.push(f);
+        labels.push_str(&format!("[{name}]"));
+    }
+    if audio.len() == 2 {
+        if voice {
+            fc.push("[mic]asplit[voice][key]".into());
+            fc.push("[system][key]sidechaincompress=threshold=0.02:ratio=6:attack=15:release=500[low]".into());
+            labels = "[low][voice]".into();
+        }
+        labels.push_str("amix=inputs=2:normalize=0:duration=longest,");
+    }
+    if !audio.is_empty() {
+        fc.push(format!("{labels}alimiter=limit=0.9:level=0[a]"));
+    }
+    fc
+}
+
+fn ffmpeg_major() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let out = Command::new("ffmpeg").arg("-version").output().map(|o| o.stdout).unwrap_or_default();
+        let s = String::from_utf8_lossy(&out);
+        s.split_whitespace().nth(2).unwrap_or("")
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .split(|c: char| !c.is_ascii_digit()).next()
+            .and_then(|d| d.parse().ok()).unwrap_or(0)
+    })
+}
+
 pub fn build_cmd(cfg: &Config, enc: &str, geom: (i64, i64, i64, i64), info: &Encoders) -> Vec<String> {
     let (w, h, x, y) = geom;
     let fps = cfg.i("fps");
@@ -162,35 +222,39 @@ pub fn build_cmd(cfg: &Config, enc: &str, geom: (i64, i64, i64, i64), info: &Enc
     if enc == "vaapi" {
         cmd.extend(["-vaapi_device".to_string(), info.vaapi_device.clone().unwrap_or_default()]);
     }
-    cmd.extend(st(&["-thread_queue_size", "32", "-f", "x11grab", "-framerate"]));
+    // ffmpeg 9 dropped thread_queue_size for inputs
+    let tq = |n: &str| if ffmpeg_major() < 9 { st(&["-thread_queue_size", n]) } else { vec![] };
+    cmd.extend(tq("32"));
+    cmd.extend(st(&["-f", "x11grab", "-framerate"]));
     cmd.push(fps.to_string());
     cmd.extend(["-video_size".to_string(), format!("{w}x{h}"), "-draw_mouse".to_string(), if cfg.b("draw_mouse") { "1" } else { "0" }.into()]);
     cmd.extend(["-i".to_string(), format!("{display}+{x},{y}")]);
 
     let audio = audio_sources(cfg);
     for (name, dev, _) in &audio {
-        cmd.extend(st(&["-thread_queue_size", "1024", "-f", "pulse", "-name", C::APP_NAME, "-stream_name", name, "-i"]));
+        cmd.extend(tq("1024"));
+        if ffmpeg_major() >= 6 {
+            // each input starts at its own zero otherwise and the mic runs ahead of the picture
+            cmd.extend(st(&["-isync", "0"]));
+        }
+        cmd.extend(st(&["-f", "pulse", "-name", C::APP_NAME, "-stream_name", name, "-i"]));
         cmd.push(dev.clone());
     }
-    let mut fc: Vec<String> = vec![];
+    let mut fc = audio_graph(&audio, cfg.b("clear_voice"));
+    let (sw, sh) = save::fit_height(cfg.i("rec_height"), (w as u32, h as u32));
+    let scaled = (sw as i64, sh as i64) != (w, h);
+    let vf = match enc {
+        "vaapi" if info.vaapi_rgb => format!("format=bgr0,hwupload,{}", sys::vaapi_scale(sw as i64, sh as i64)),
+        "vaapi" if scaled => format!("scale={sw}:{sh}:flags=fast_bilinear,format=nv12,hwupload"),
+        "vaapi" => "format=nv12,hwupload".into(),
+        "nvenc" if scaled => format!("scale={sw}:{sh}:flags=fast_bilinear"),
+        "x264" if scaled => format!("scale={sw}:{sh}:flags=fast_bilinear,format=yuv420p"),
+        _ => String::new(),
+    };
     let mut vmap = "0:v".to_string();
-    if enc == "vaapi" {
-        fc.push("[0:v]format=nv12,hwupload[v]".into());
+    if !vf.is_empty() {
+        fc.push(format!("[0:v]{vf}[v]"));
         vmap = "[v]".into();
-    }
-    if !audio.is_empty() {
-        let mut labels = vec![];
-        for (i, (_, _, vol)) in audio.iter().enumerate() {
-            let i = i + 1;
-            fc.push(format!("[{i}:a]volume={:.2}[a{i}]", *vol as f64 / 100.0));
-            labels.push(format!("[a{i}]"));
-        }
-        if labels.len() == 2 {
-            fc.push(format!("{}{}amix=inputs=2:normalize=0:duration=longest[a]", labels[0], labels[1]));
-        } else {
-            let last = fc.len() - 1;
-            fc[last] = fc[last].replace("[a1]", "[a]");
-        }
     }
     if !fc.is_empty() {
         cmd.extend(["-filter_complex".to_string(), fc.join(";")]);
@@ -216,7 +280,7 @@ pub fn build_cmd(cfg: &Config, enc: &str, geom: (i64, i64, i64, i64), info: &Enc
             cmd.extend([q.to_string()]);
             cmd.extend(st(&["-pix_fmt", "yuv420p", "-g"]));
             cmd.extend([gop]);
-            cmd.extend(st(&["-threads", "2"]));
+            cmd.extend(["-threads".to_string(), cfg.i("cpu_threads").clamp(1, 16).to_string()]);
         }
     }
     cmd.extend(st(&["-force_key_frames", "expr:gte(t,n_forced)"]));
@@ -272,15 +336,17 @@ impl Daemon {
             cast: None,
             shortcuts: None,
             info: None,
-            defaults: (None, None),
+            audio_retry: false,
+            sound_off_at: Instant::now(),
             sub_proc: None,
+            sub_at: Instant::now(),
             last_press: Default::default(),
             quit: false,
         }
     }
 
     fn info(&self) -> Encoders {
-        self.info.clone().unwrap_or(Encoders { available: vec!["x264".into()], vaapi_device: None })
+        self.info.clone().unwrap_or(Encoders { available: vec!["x264".into()], vaapi_device: None, vaapi_rgb: false })
     }
 
     fn clear_buffer(&self) {
@@ -307,10 +373,7 @@ impl Daemon {
         let enc = self.pick_encoder();
         let geom = sys::capture_geometry(&self.cfg);
         let mut cfg = self.cfg.clone();
-        if self.audio_off {
-            cfg.set("system_audio", json!(false));
-            cfg.set("mic", json!(false));
-        }
+        self.resolve_audio(&mut cfg);
         let cmd = build_cmd(&cfg, &enc, geom, &self.info());
         log_line(&format!("\n--- {} {}\n", ctime(), cmd.join(" ")));
         self.started = now();
@@ -329,13 +392,33 @@ impl Daemon {
         }
     }
 
+    fn resolve_audio(&mut self, cfg: &mut Config) {
+        let wanted = if self.audio_off { vec![] } else { self.wanted_now() };
+        for (name, on, dev) in [("system", "system_audio", "system_device"), ("mic", "mic", "mic_device")] {
+            match wanted.iter().find(|w| w.0 == name) {
+                Some((_, d)) => cfg.set(dev, json!(d)),
+                None => cfg.set(on, json!(false)),
+            }
+        }
+    }
+
+    fn wanted_now(&self) -> Vec<(&'static str, String)> {
+        let sources = sys::pulse_sources();
+        if sources.is_empty() {
+            // no pactl, or the sound server is still starting
+            return audio_sources(&self.cfg).into_iter().map(|(n, d, _)| (n, d)).collect();
+        }
+        let (sink, source) = sys::pulse_defaults();
+        wanted_sources(&self.cfg, &sources, &sink.unwrap_or_default(), &source.unwrap_or_default())
+    }
+
     fn wayland_encoders(&self) -> Encoders {
         let cache = C::runtime().join("gst_encoders.json");
         if let Some(v) = C::read_json(&cache) {
             if now() - v.get("time").and_then(|t| t.as_f64()).unwrap_or(0.0) < 24.0 * 3600.0 {
                 let a: Vec<String> = v["available"].as_array().map(|a| a.iter().filter_map(|e| e.as_str().map(String::from)).collect()).unwrap_or_default();
                 if !a.is_empty() {
-                    return Encoders { available: a, vaapi_device: None };
+                    return Encoders { available: a, vaapi_device: None, vaapi_rgb: false };
                 }
             }
         }
@@ -344,7 +427,7 @@ impl Daemon {
             available.push("x264".into());
         }
         let _ = C::write_json(&cache, &json!({"available": available, "vaapi_device": null, "time": now()}));
-        Encoders { available, vaapi_device: None }
+        Encoders { available, vaapi_device: None, vaapi_rgb: false }
     }
 
     fn start_wayland(&mut self) {
@@ -375,10 +458,7 @@ impl Daemon {
         };
         let enc = self.pick_encoder();
         let mut cfg = self.cfg.clone();
-        if self.audio_off {
-            cfg.set("system_audio", json!(false));
-            cfg.set("mic", json!(false));
-        }
+        self.resolve_audio(&mut cfg);
         let fd = match self.cast.as_ref().unwrap().open_remote(self.rt.handle()) {
             Ok(fd) => fd,
             Err(e) => {
@@ -388,7 +468,7 @@ impl Daemon {
                 return;
             }
         };
-        let gst = WL::gst_cmd(&cfg, &enc, node, fd.as_raw_fd());
+        let gst = WL::gst_cmd(&cfg, &enc, node, size, fd.as_raw_fd());
         let ff = wayland_ffmpeg_cmd(&cfg);
         log_line(&format!("\n--- {} {}\n    | {}\n", ctime(), gst.join(" "), ff.join(" ")));
         self.started = now();
@@ -509,6 +589,9 @@ impl Daemon {
 
     fn health(&mut self) {
         self.refresh_icon();
+        if self.sub_at.elapsed() > Duration::from_secs(5) && !alive(&mut self.sub_proc) {
+            self.start_audio_follow();
+        }
         if self.paused || (self.state == "error" && self.proc.is_none()) || (self.wayland && self.proc.is_none() && self.state == "starting") {
             self.write_status();
             return;
@@ -522,7 +605,11 @@ impl Daemon {
             }
             if !self.wayland && (now() as i64) % 5 == 0 && Some(sys::capture_geometry(&self.cfg)) != self.geom {
                 self.start_recorder();
-            } else if (now() as i64) % 5 == 2 && self.sound_stream_lost() {
+            } else if self.audio_off && self.audio_retry && self.sound_off_at.elapsed() > Duration::from_secs(20) {
+                log_line(&format!("--- {} sound devices changed, trying sound again\n", ctime()));
+                self.audio_off = false;
+                self.start_recorder();
+            } else if (now() as i64) % 10 == 2 && self.sound_stream_lost() {
                 log_line(&format!("--- {} a sound stream was lost (device gone or switched), restarting\n", ctime()));
                 self.start_recorder();
             }
@@ -530,9 +617,13 @@ impl Daemon {
             return;
         }
         self.fails += 1;
-        if self.fails == 3 && (self.cfg.b("system_audio") || self.cfg.b("mic")) {
+        let sound = !self.audio_off && (self.cfg.b("system_audio") || self.cfg.b("mic"));
+        if sound && ((self.fails >= 2 && self.sound_failed()) || self.fails == 6) {
             self.audio_off = true;
-            self.notify("Sound capture failed, recording without sound.");
+            self.audio_retry = false;
+            self.sound_off_at = Instant::now();
+            self.fails = 0;
+            self.notify("Sound capture failed, recording without sound for now.");
         }
         if self.fails > 8 && !self.wayland && self.log_tail().contains("Cannot open display") {
             log_line(&format!("--- {} the display is gone, quitting\n", ctime()));
@@ -556,18 +647,27 @@ impl Daemon {
         String::from_utf8_lossy(tail).lines().rfind(|l| !l.is_empty() && !l.starts_with("---")).unwrap_or("unknown error").to_string()
     }
 
+    fn sound_failed(&self) -> bool {
+        let log = fs::read(C::ffmpeg_log()).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log[log.len().saturating_sub(4000)..]).into_owned();
+        let last: Vec<&str> = log.lines().rev().take_while(|l| !l.starts_with("---")).collect();
+        let mut devs: Vec<String> = self.wanted_now().into_iter().map(|w| w.1).collect();
+        devs.extend(["pulse".into(), "@DEFAULT_".into()]);
+        last.iter().any(|l| devs.iter().any(|d| l.contains(d.as_str())))
+    }
+
     fn sound_stream_lost(&mut self) -> bool {
         if self.audio_off || now() - self.started < 10.0 || sys::which("pactl").is_none() {
             self.audio_missing = 0;
             return false;
         }
-        let wanted: Vec<&str> = audio_sources(&self.cfg).iter().map(|a| a.0).collect();
+        let wanted = self.wanted_now();
         if wanted.is_empty() {
             return false;
         }
         let pids = self.recorder_pids();
         let streams = sys::pulse_streams(&pids);
-        let missing = wanted.iter().any(|w| !streams.iter().any(|s| s.2 == *w));
+        let missing = wanted.iter().any(|w| !streams.iter().any(|s| s.2 == w.0));
         self.audio_missing = if missing { self.audio_missing + 1 } else { 0 };
         if self.audio_missing >= 2 {
             self.audio_missing = 0;
@@ -587,10 +687,11 @@ impl Daemon {
     }
 
     fn start_audio_follow(&mut self) {
+        self.sub_at = Instant::now();
+        self.stop_audio_follow();
         if sys::which("pactl").is_none() {
             return;
         }
-        self.defaults = sys::pulse_defaults();
         let Ok(mut p) = Command::new("pactl").arg("subscribe").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
         let out = p.stdout.take().unwrap();
         self.sub_proc = Some(p);
@@ -598,7 +699,9 @@ impl Daemon {
         std::thread::spawn(move || {
             use std::io::BufRead;
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                if line.contains("on server") {
+                // volume changes come as 'change' on a sink, only plugging matters
+                let plug = line.contains("'new' on s") || line.contains("'remove' on s");
+                if line.contains("on server") || (plug && (line.contains("on sink #") || line.contains("on source #"))) {
                     let _ = tx.send(Ev::FollowDefault);
                 }
             }
@@ -606,31 +709,17 @@ impl Daemon {
     }
 
     fn follow_default(&mut self) {
-        let new = sys::pulse_defaults();
-        if new == self.defaults || new.0.is_none() || new.1.is_none() {
+        self.audio_retry = true;
+        let pids = self.recorder_pids();
+        if pids.is_empty() || self.audio_off {
             return;
         }
-        self.defaults = new.clone();
-        let (sink, source) = (new.0.unwrap(), new.1.unwrap());
-        let pids = self.recorder_pids();
+        let wanted = self.wanted_now();
+        // moving the stream keeps the buffer, a restart would lose it
         for (idx, src, name) in sys::pulse_streams(&pids) {
-            if src.is_empty() {
-                continue;
-            }
-            // tell our streams apart by name, not by device: a mic stream moved onto a monitor is still the mic
-            let is_system = match name.as_str() {
-                "system" => true,
-                "mic" => false,
-                _ => src.ends_with(".monitor"),
-            };
-            let target = if is_system {
-                (self.cfg.b("system_audio") && self.cfg.s("system_device").is_empty()).then(|| format!("{sink}.monitor"))
-            } else {
-                // with no mic plugged in the default source can be a monitor, don't record the desktop twice
-                (self.cfg.b("mic") && self.cfg.s("mic_device").is_empty() && !source.ends_with(".monitor")).then(|| source.clone())
-            };
-            if let Some(t) = target.filter(|t| *t != src) {
-                sys::spawn_quiet(&["pactl", "move-source-output", &idx.to_string(), &t]);
+            if let Some((_, t)) = wanted.iter().find(|w| w.0 == name && w.1 != src && !w.1.starts_with('@')) {
+                log_line(&format!("--- {} {name}: {src} to {t}\n", ctime()));
+                sys::spawn_quiet(&["pactl", "move-source-output", &idx.to_string(), t]);
             }
         }
     }
@@ -940,7 +1029,10 @@ impl Daemon {
         let mb: u64 = segs.iter().map(|s| fs::metadata(s).map(|m| m.len()).unwrap_or(0)).sum();
         let st = json!({
             "pid": std::process::id(), "state": self.state, "error": self.error, "encoder": self.enc,
-            "geometry": self.geom.map(|g| vec![g.0, g.1, g.2, g.3]), "fps": self.cfg.i("fps"),
+            "geometry": self.geom.map(|g| {
+                let (w, h) = save::fit_height(self.cfg.i("rec_height"), (g.0 as u32, g.1 as u32));
+                vec![w as i64, h as i64, g.2, g.3]
+            }), "fps": self.cfg.i("fps"),
             "seconds": self.cfg.i("seconds"), "buffered": buffered, "segments": segs.len(),
             "buffer_mb": mb as f64 / 1e6,
             "hotkey": sa, "hotkey_ok": so, "hotkey_error": se, "audio_off": self.audio_off,
@@ -1239,4 +1331,29 @@ pub fn main(args: &[String]) -> i32 {
         return 1;
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wanted(sys_dev: &str, mic_dev: &str, sources: &[&str], source: &str) -> Vec<(&'static str, String)> {
+        let mut cfg = Config::defaults();
+        cfg.set("mic", json!(true));
+        cfg.set("system_device", json!(sys_dev));
+        cfg.set("mic_device", json!(mic_dev));
+        let sources: Vec<String> = sources.iter().map(|s| s.to_string()).collect();
+        wanted_sources(&cfg, &sources, "speakers", source)
+    }
+
+    #[test]
+    fn devices() {
+        let all = ["speakers.monitor", "bt.monitor", "usb", "cam"];
+        let d = ("@DEFAULT_MONITOR@", "@DEFAULT_SOURCE@");
+        assert_eq!(wanted(d.0, d.1, &all, "cam"), [("system", "speakers.monitor".into()), ("mic", "cam".into())]);
+        assert_eq!(wanted("bt.monitor", "usb", &all, "cam"), [("system", "bt.monitor".into()), ("mic", "usb".into())]);
+        // the chosen ones are unplugged
+        assert_eq!(wanted("gone.monitor", "gone", &all, "cam"), [("system", "speakers.monitor".into()), ("mic", "cam".into())]);
+        assert_eq!(wanted(d.0, d.1, &["speakers.monitor"], "speakers.monitor"), [("system", "speakers.monitor".to_string())]);
+    }
 }
