@@ -14,6 +14,8 @@ and starts recording. From then on it starts with the computer.
 
     sudo apt remove drzreplay        to take it off
 
+Your clips and the settings in ~/.config/drzreplay stay after that.
+
 Needs Debian 13, Devuan 6, Ubuntu 24.04 or newer (Mint, Pop!_OS and the
 like too), ffmpeg, and an X11 or Wayland session. Any graphics card:
 without NVENC or VA-API the CPU encodes.
