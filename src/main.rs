@@ -121,7 +121,7 @@ fn cmd_record(args: &[String]) -> i32 {
         }
     }
     let Some(pid) = pid else {
-        eprintln!("{} is not running (drzreplay start)", C::APP_NAME);
+        eprintln!("{} is not running, nothing is recording", C::APP_NAME);
         return 1;
     };
     let cmd = match args.first().map(String::as_str) {
