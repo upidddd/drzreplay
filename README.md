@@ -94,7 +94,9 @@ build
 
     current stable Rust (rustup), pkg-config, libgtk-4-dev, ffmpeg
     cargo build --release
-    packaging/build-deb.sh
+    packaging/build-deb.sh      the .deb goes to dist/
+
+The program itself is target/release/drzreplay, it runs without installing.
 
 
 license
